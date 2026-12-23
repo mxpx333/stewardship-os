@@ -9,6 +9,11 @@
   QS.forEach(function (q) { QBY[q.id] = q; });
   TOPICS.forEach(function (t) { TBY[t.id] = t; t.qs = QS.filter(function (q) { return q.topic === t.id; }); });
   // OFFICIAL: the State Police practice-test pool, in the state's wording. BOOK: ours, from the handbook.
+  // Handbook passages marked "Test Question" (school bus law, p. 12-13), "REQUIRED" (distracted driving, p. 45-47;
+  // tractor-trailers, p. 64-66) and "Test" (parking lights, p. 51).
+  ["a15", "a16", "a17", "a18", "a19", "a20", "v8", "v12", "v13", "v14", "v16", "v17", "v18", "t1", "t2", "t3", "t4", "t5", "t6", "t7"]
+    .forEach(function (id) { QBY[id].likely = true; });
+  var LIKELY = QS.filter(function (q) { return q.likely; });
   var OFFICIAL = QS.filter(function (q) { return q.official; }), BOOK = QS.filter(function (q) { return !q.official; });
 
   var PREFIX = "arpermit.v1.";
@@ -27,8 +32,16 @@
     goldall:  ["👑", "All Gold", "Three stars in every topic"],
     explorer: ["🧭", "Seen It All", "Answered every question in the bank"],
     mockpass: ["✅", "Mock Test Passed", "Scored 20 or more on a mock test"],
-    ace:      ["🏆", "Ace", "A perfect 25 on a mock test"]
+    ace:      ["🏆", "Ace", "A perfect 25 on a mock test"],
+    legend:   ["🌟", "Road Legend", "100% on all three goals"]
   };
+  // The three big goals, each with four medals earned by how much of the set is mastered.
+  var GOALS = [
+    { id: "official", name: "Official questions", icon: "🏛️", list: OFFICIAL },
+    { id: "likely", name: "Handbook must-knows", icon: "⭐", list: LIKELY },
+    { id: "book", name: "Whole handbook", icon: "📖", list: BOOK }
+  ];
+  var TIERS = [[0.5, "🥉", "Bronze"], [0.75, "🥈", "Silver"], [0.9, "🥇", "Gold"], [1, "💎", "Perfect"]];
 
   var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var $app = document.getElementById("app"), $tabs = document.getElementById("tabs"),
@@ -50,7 +63,7 @@
   function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
 
   function fresh() {
-    return { v: 1, xp: 0, streak: { day: "", n: 0 }, q: {}, deck: {}, deckSession: 0, cleared: 0, mocks: [], badges: {}, rounds: 0 };
+    return { v: 1, xp: 0, streak: { day: "", n: 0 }, q: {}, deck: {}, deckSession: 0, cleared: 0, mocks: [], badges: {}, rounds: 0, tiers: { official: 0, likely: 0, book: 0 } };
   }
   function load(p) {
     var s = fresh();
@@ -82,8 +95,9 @@
   function displayName() { return profile === "guest" ? "Guest" : "Brianna"; }
 
   // set: "official" = the state's questions, "book" = whole-handbook questions, empty = both
-  function inSet(q, set) { return !set || (set === "official") === !!q.official; }
-  var SETS = { official: ["Official test questions", "The state's own practice questions, word for word"], book: ["Whole handbook", "Beyond the basics: everything else the handbook covers"] };
+  //      "likely" = handbook questions from passages the handbook itself marks "Required" or "Test"
+  function inSet(q, set) { return !set || (set === "likely" ? !!q.likely : (set === "official") === !!q.official); }
+  var SETS = { likely: ["Handbook must-knows", "From the passages the handbook marks “Required” or “Test”"], official: ["Official test questions", "The state's own practice questions, word for word"], book: ["Whole handbook", "Beyond the basics: everything else the handbook covers"] };
   function topicStats(tid, set) {
     var qs = TBY[tid].qs.filter(function (q) { return inSet(q, set); }), ok = 0, seen = 0;
     qs.forEach(function (q) { var r = S.q[q.id]; if (r) { seen++; if (r.ok) ok++; } });
@@ -131,6 +145,21 @@
     touchStreak();
     save();
   }
+  function goalPct(g) { return masteredIn(g.list) / g.list.length; }
+  function tierOf(p) { var n = 0; TIERS.forEach(function (t, i) { if (p >= t[0] - 1e-9) n = i + 1; }); return n; }
+  // Medals stay earned even if a later miss drops the percentage. Returns celebrations for newly reached ones.
+  function awardTiers() {
+    var out = [];
+    GOALS.forEach(function (g) {
+      var p = goalPct(g), n = tierOf(p);
+      if (n > (S.tiers[g.id] || 0)) {
+        S.tiers[g.id] = n;
+        var t = TIERS[n - 1];
+        out.push({ emoji: t[1], kicker: "Goal medal", title: g.name + ": " + t[2], text: n === TIERS.length ? "Every single one mastered. 100%!" : Math.round(t[0] * 100) + "% mastered. Next: " + TIERS[n][2] + " at " + Math.round(TIERS[n][0] * 100) + "%" });
+      }
+    });
+    return out;
+  }
   function awardBadges(extra) {
     var got = [];
     function give(k) { if (!S.badges[k]) { S.badges[k] = Date.now(); got.push(k); } }
@@ -143,6 +172,7 @@
     if (golds >= 1) give("gold1");
     if (golds === TOPICS.length) give("goldall");
     if (Object.keys(S.q).length >= QS.length) give("explorer");
+    if (GOALS.every(function (g) { return (S.tiers[g.id] || 0) === TIERS.length; })) give("legend");
     return got;
   }
 
@@ -151,7 +181,8 @@
     var pool = (tid ? TBY[tid].qs : QS).filter(function (q) { return inSet(q, set); }), wrong = [], unseen = [], ok = [];
     pool.forEach(function (q) { var r = S.q[q.id]; if (!r) unseen.push(q); else if (!r.ok) wrong.push(q); else ok.push(q); });
     shuffle(wrong); shuffle(unseen);
-    unseen.sort(function (a, b) { return (b.official ? 1 : 0) - (a.official ? 1 : 0); }); // official questions first
+    var rank = function (q) { return q.official ? 2 : q.likely ? 1 : 0; };
+    unseen.sort(function (a, b) { return rank(b) - rank(a); }); // official first, then handbook must-knows
     ok.sort(function (a, b) { return S.q[a.id].t - S.q[b.id].t; });
     var out = wrong.slice(0, 4).concat(unseen, wrong.slice(4), ok).slice(0, n);
     return shuffle(out).map(function (q) { return q.id; });
@@ -212,6 +243,7 @@
       if (score === MOCK_N) extra.push("ace");
     } else if (score === total && total >= ROUND_N) { bonus += 20; extra.push("perfect"); }
     S.xp += bonus;
+    var medals = awardTiers();
     var newBadges = awardBadges(extra);
     var after = snapshot(), before = sess.before;
     result = {
@@ -226,8 +258,9 @@
     go("results");
     var queue = [];
     if (result.levelUp) queue.push({ emoji: "⬆️", kicker: "Level up!", title: LEVELS[after.level][1], text: "Level " + (after.level + 1) + " of " + LEVELS.length });
+    queue = queue.concat(medals);
     newBadges.forEach(function (k) { queue.push({ emoji: BADGES[k][0], kicker: "New badge", title: BADGES[k][1], text: BADGES[k][2] }); });
-    var big = result.levelUp || newBadges.length || result.newStars.length || passed || (result.mode !== "mock" && score === total);
+    var big = medals.length || result.levelUp || newBadges.length || result.newStars.length || passed || (result.mode !== "mock" && score === total);
     if (big) confetti();
     celebrate(queue);
   }
@@ -256,11 +289,12 @@
     cards.i++; cards.flipped = false;
     save();
     if (cards.i >= cards.queue.length) {
-      var newBadges = awardBadges(), lvl = levelOf(S.xp) > cards.before.level;
+      var medals = awardTiers(), newBadges = awardBadges(), lvl = levelOf(S.xp) > cards.before.level;
       cards.done = true; save();
       go("carddone");
       var queue = [];
       if (lvl) queue.push({ emoji: "⬆️", kicker: "Level up!", title: LEVELS[levelOf(S.xp)][1], text: "Level " + (levelOf(S.xp) + 1) + " of " + LEVELS.length });
+      queue = queue.concat(medals);
       newBadges.forEach(function (k) { queue.push({ emoji: BADGES[k][0], kicker: "New badge", title: BADGES[k][1], text: BADGES[k][2] }); });
       if (queue.length || cards.mastered) confetti();
       celebrate(queue);
@@ -336,6 +370,14 @@
         '<div class="bar thick"><span style="width:' + Math.round(lvPct * 100) + '%"></span></div>' +
         '<p class="muted">' + (nextAt ? (nextAt - S.xp) + " XP to " + LEVELS[lv + 1][1] : "Top level reached") + "</p></section>";
       h += '<button class="btn big cta" data-act="' + nb.act + '"><span>' + esc(nb.label) + "</span><small>" + esc(nb.sub) + "</small></button>";
+      h += "<h2>Goals</h2>" + '<div class="list goals">' + GOALS.map(function (g) {
+        var p = goalPct(g), have = S.tiers[g.id] || 0, nextT = TIERS[have];
+        return '<button class="row goal' + (have === TIERS.length ? " done" : "") + '" data-act="mixed:' + g.id + '"><span class="row-icon" aria-hidden="true">' + g.icon + '</span>' +
+          '<span class="row-main"><span class="row-title">' + g.name + '</span>' +
+          '<span class="medals" aria-label="' + have + ' of ' + TIERS.length + ' medals">' + TIERS.map(function (t, i) { return '<span class="medal' + (i < have ? " on" : "") + '" title="' + t[2] + " at " + Math.round(t[0] * 100) + '%">' + t[1] + "</span>"; }).join("") + "</span>" +
+          '<span class="bar thick"><span style="width:' + Math.round(p * 100) + '%"></span></span>' +
+          '<span class="row-sub">' + masteredIn(g.list) + " of " + g.list.length + " mastered (" + Math.floor(p * 100) + "%)" + (nextT ? " · " + nextT[2] + " at " + Math.round(nextT[0] * 100) + "%" : " · all medals earned") + "</span></span></button>";
+      }).join("") + "</div>";
       h += "<h2>Topics</h2>" + '<div class="list">' + TOPICS.map(function (t) { return topicRow(t, "topic"); }).join("") + "</div>";
       h += "<h2>Badges</h2>" + '<div class="badges">' + Object.keys(BADGES).map(function (k) {
         var on = S.badges[k];
@@ -354,7 +396,10 @@
         '<section class="card setinfo"><p class="ready-word">' + SETS[set][0] + '</p><p class="muted">' + SETS[set][1] + '.</p>' +
         '<div class="bar thick"><span style="width:' + Math.round(masteredIn(list) / list.length * 100) + '%"></span></div>' +
         '<p class="muted">' + masteredIn(list) + " of " + list.length + " mastered</p></section>" +
-        '<button class="btn big cta" data-act="mixed:' + set + '"><span>Mixed round</span><small>' + (set === "official" ? "Start here. These are closest to the real test" : "For when the basics feel easy") + "</small></button>" +
+        (set === "book" ? '<button class="row must" data-act="mixed:likely"><span class="row-icon" aria-hidden="true">⭐</span><span class="row-main"><span class="row-title">Handbook must-knows</span>' +
+          '<span class="bar"><span style="width:' + Math.round(masteredIn(LIKELY) / LIKELY.length * 100) + '%"></span></span>' +
+          '<span class="row-sub">' + masteredIn(LIKELY) + " of " + LIKELY.length + ' mastered. From passages the handbook marks “Required” or “Test”</span></span><span class="chev" aria-hidden="true">›</span></button>' : "") +
+        '<button class="btn big cta" data-act="mixed:' + set + '"><span>Mixed round</span><small>' + (set === "official" ? "Start here. These are closest to the real test" : "Must-knows first, then the rest") + "</small></button>" +
         "<h2>Or pick a topic</h2>" + '<div class="list">' + TOPICS.map(function (t) { return topicRow(t, "topic", set); }).join("") + "</div>";
     },
 
@@ -363,17 +408,18 @@
       var h = '<header class="quiz-top"><button class="icon-btn" data-act="quit" aria-label="Quit">✕</button>' +
         '<div class="bar thick"><span style="width:' + Math.round((sess.i + (sess.locked ? 1 : 0)) / n * 100) + '%"></span></div>' +
         '<span class="count">' + (sess.i + 1) + "/" + n + "</span></header>";
-      h += '<section class="question" data-qid="' + q.id + '">' + signHtml(q) + (q.official ? '<p class="tag">Official question</p>' : "") + (q.tf ? '<p class="kicker">True or false?</p>' : "") + '<h1 class="q">' + esc(q.q) + "</h1></section>";
-      h += '<div class="choices' + (q.tf ? " tf" : "") + '">' + sess.order[q.id].map(function (c) {
+      h += '<section class="question" data-qid="' + q.id + '">' + signHtml(q) + (q.official ? '<p class="tag">Official question</p>' : q.likely ? '<p class="tag gold">Handbook must-know</p>' : "") + (q.tf ? '<p class="kicker">True or false?</p>' : "") + '<h1 class="q">' + esc(q.q) + "</h1></section>";
+      h += '<div class="choices' + (q.tf ? " tf" : "") + '">' + sess.order[q.id].map(function (c, ci) {
         var cls = "choice";
         if (sess.locked) { if (c === correct) cls += " right"; else if (c === sess.picked) cls += " wrong"; else cls += " dim"; }
         else if (c === sess.picked) cls += " sel";
-        return '<button class="' + cls + '" data-act="pick" data-choice="' + esc(c) + '"' + (sess.locked ? " disabled" : "") + ">" + esc(c) + "</button>";
+        return '<button class="' + cls + '" data-act="pick" data-choice="' + esc(c) + '"' + (sess.locked ? " disabled" : "") + '><kbd aria-hidden="true">' + (ci + 1) + "</kbd>" + esc(c) + "</button>";
       }).join("") + "</div>";
       if (sess.locked) {
         var ok = sess.picked === correct;
         h += '<section class="feedback ' + (ok ? "good" : "bad") + '"><b>' + (ok ? "Correct! +10 XP" : "Not quite") + "</b>" + (q.why ? "<p>" + esc(q.why) + "</p>" : "") + "<small>" + sourceHtml(q) + (ok ? "" : " · added to your missed cards") + "</small></section>";
       }
+      h += '<p class="fine keys">Keyboard: ' + (q.tf ? "T or F" : "1, 2 or 3") + " to answer, Enter for next</p>";
       var last = sess.i === n - 1;
       if (sess.locked || mock) h += '<div class="sticky"><button class="btn big" data-act="next"' + (mock && sess.picked == null ? " disabled" : "") + ">" + (last ? "Finish" : "Next") + "</button></div>";
       return h;
@@ -431,6 +477,7 @@
         '<span class="face front">' + signHtml(q) + (q.tf ? '<span class="kicker">True or false?</span>' : "") + '<span class="q">' + esc(q.q) + '</span><span class="hint">Tap to see the answer</span></span>' +
         '<span class="face back"><span class="kicker">Answer</span><span class="q">' + esc(q.choices[0]) + '</span><span class="why">' + esc(q.why) + '</span><span class="hint">' + sourceHtml(q) + "</span></span></span></button>";
       h += '<p class="fine dots">Streak on this card: ' + [0, 1, 2].map(function (i) { return '<span class="dot' + (i < d.run ? " on" : "") + '"></span>'; }).join("") + "</p>";
+      h += '<p class="fine keys">Keyboard: Space to flip, → got it, ← still learning</p>';
       h += '<div class="sticky two"' + (cards.flipped ? "" : " hidden") + '><button class="btn big bad" data-act="cardno">Still learning</button><button class="btn big good" data-act="cardyes">Got it</button></div>';
       return h;
     },
@@ -617,6 +664,23 @@
       case "resetyes": S = fresh(); save(); go("home"); break;
     }
   }
+  // Keyboard, for use on a computer: 1-3 (or T/F) answer, Enter goes on; Space flips a card, arrows grade it.
+  document.addEventListener("keydown", function (e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    var k = e.key.toLowerCase(), hit = null;
+    if (!$overlay.hidden) { if (k === "enter" || k === " ") hit = $overlay.querySelector("[data-act=celebok]"); }
+    else if (view === "quiz" && sess) {
+      var btns = $app.querySelectorAll(".choice:not([disabled])");
+      if (/^[1-3]$/.test(k)) hit = btns[+k - 1];
+      else if ((k === "t" || k === "f") && QBY[sess.ids[sess.i]].tf) hit = btns[k === "t" ? 0 : 1];
+      else if (k === "enter") hit = $app.querySelector("[data-act=next]:not([disabled])");
+    } else if (view === "cardrun" && cards) {
+      if (k === " " || k === "enter") hit = $app.querySelector("[data-act=flip]");
+      else if (cards.flipped && k === "arrowright") hit = $app.querySelector("[data-act=cardyes]");
+      else if (cards.flipped && k === "arrowleft") hit = $app.querySelector("[data-act=cardno]");
+    }
+    if (hit) { e.preventDefault(); hit.click(); }
+  });
   document.addEventListener("click", function (e) {
     var el = e.target.closest && e.target.closest("[data-act]");
     if (!el || el.disabled) return;
