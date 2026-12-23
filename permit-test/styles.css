@@ -292,7 +292,7 @@ kbd { display: none; }
   #tabs button.on .tab-icon { transform: none; }
   .pip { top: 8px; left: 34px; }
   .list { grid-template-columns: 1fr 1fr; }
-  .list.goals { grid-template-columns: repeat(3, 1fr); }
+  .list.goals { grid-template-columns: 1fr 1fr; }
   .goal { flex-direction: column; align-items: stretch; text-align: left; }
   .goal .row-icon { text-align: left; }
   .badges { grid-template-columns: repeat(4, 1fr); }

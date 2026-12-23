@@ -8,13 +8,15 @@
   var QBY = {}, TBY = {};
   QS.forEach(function (q) { QBY[q.id] = q; });
   TOPICS.forEach(function (t) { TBY[t.id] = t; t.qs = QS.filter(function (q) { return q.topic === t.id; }); });
-  // OFFICIAL: the State Police practice-test pool, in the state's wording. BOOK: ours, from the handbook.
+  // OFFICIAL: the State Police practice-test pool, in the state's wording. Everything else is ours, from the handbook.
   // Handbook passages marked "Test Question" (school bus law, p. 12-13), "REQUIRED" (distracted driving, p. 45-47;
   // tractor-trailers, p. 64-66) and "Test" (parking lights, p. 51).
   ["a15", "a16", "a17", "a18", "a19", "a20", "v8", "v12", "v13", "v14", "v16", "v17", "v18", "t1", "t2", "t3", "t4", "t5", "t6", "t7"]
     .forEach(function (id) { QBY[id].likely = true; });
   var LIKELY = QS.filter(function (q) { return q.likely; });
-  var OFFICIAL = QS.filter(function (q) { return q.official; }), BOOK = QS.filter(function (q) { return !q.official; });
+  var OFFICIAL = QS.filter(function (q) { return q.official; });
+  // CORE = the official questions plus the handbook must-knows. EXTRA = the rest of the handbook questions.
+  var CORE = QS.filter(function (q) { return q.official || q.likely; }), EXTRA = QS.filter(function (q) { return !q.official && !q.likely; });
 
   var PREFIX = "arpermit.v1.";
   var MOCK_N = 25, PASS = 20, ROUND_N = 10, DRILL_N = 15, CARD_RUN = 3;
@@ -33,13 +35,12 @@
     explorer: ["🧭", "Seen It All", "Answered every question in the bank"],
     mockpass: ["✅", "Mock Test Passed", "Scored 20 or more on a mock test"],
     ace:      ["🏆", "Ace", "A perfect 25 on a mock test"],
-    legend:   ["🌟", "Road Legend", "100% on all three goals"]
+    legend:   ["🌟", "Road Legend", "100% on both goals"]
   };
   // The three big goals, each with four medals earned by how much of the set is mastered.
   var GOALS = [
-    { id: "official", name: "Official questions", icon: "🏛️", list: OFFICIAL },
-    { id: "likely", name: "Handbook must-knows", icon: "⭐", list: LIKELY },
-    { id: "book", name: "Whole handbook", icon: "📖", list: BOOK }
+    { id: "core", name: "Core questions", icon: "🎯", list: CORE },
+    { id: "extra", name: "Handbook extras", icon: "📖", list: EXTRA }
   ];
   var TIERS = [[0.5, "🥉", "Bronze"], [0.75, "🥈", "Silver"], [0.9, "🥇", "Gold"], [1, "💎", "Perfect"]];
 
@@ -55,7 +56,7 @@
   var cards = null;     // running flashcard session
   var result = null;    // last finished quiz
   var confirmReset = false;
-  var practiceSet = "official"; // which half of the Practice tab is showing
+  var practiceSet = "core"; // which half of the Practice tab is showing
 
   /* ---------- storage ---------- */
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -63,7 +64,7 @@
   function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
 
   function fresh() {
-    return { v: 1, xp: 0, streak: { day: "", n: 0 }, q: {}, deck: {}, deckSession: 0, cleared: 0, mocks: [], badges: {}, rounds: 0, tiers: { official: 0, likely: 0, book: 0 } };
+    return { v: 1, xp: 0, streak: { day: "", n: 0 }, q: {}, deck: {}, deckSession: 0, cleared: 0, mocks: [], badges: {}, rounds: 0, tiers: { core: 0, extra: 0 } };
   }
   function load(p) {
     var s = fresh();
@@ -94,10 +95,9 @@
   function yesterday() { var d = new Date(); d.setDate(d.getDate() - 1); return dayStr(d); }
   function displayName() { return profile === "guest" ? "Guest" : "Brianna"; }
 
-  // set: "official" = the state's questions, "book" = whole-handbook questions, empty = both
-  //      "likely" = handbook questions from passages the handbook itself marks "Required" or "Test"
-  function inSet(q, set) { return !set || (set === "likely" ? !!q.likely : (set === "official") === !!q.official); }
-  var SETS = { likely: ["Handbook must-knows", "From the passages the handbook marks “Required” or “Test”"], official: ["Official test questions", "The state's own practice questions, word for word"], book: ["Whole handbook", "Beyond the basics: everything else the handbook covers"] };
+  // set: "core" = official questions + handbook must-knows, "extra" = the other handbook questions, empty = both
+  function inSet(q, set) { return !set || (set === "core") === !!(q.official || q.likely); }
+  var SETS = { core: ["Core questions", "The state's " + OFFICIAL.length + " official practice questions, word for word, plus " + LIKELY.length + " from passages the handbook marks “Required” or “Test”"], extra: ["Handbook extras", "Everything else the handbook covers, for going beyond the core"] };
   function topicStats(tid, set) {
     var qs = TBY[tid].qs.filter(function (q) { return inSet(q, set); }), ok = 0, seen = 0;
     qs.forEach(function (q) { var r = S.q[q.id]; if (r) { seen++; if (r.ok) ok++; } });
@@ -110,7 +110,7 @@
     return ok;
   }
   // Official questions are the closest thing to the real test, so they count for most of the score.
-  function readiness() { return 0.7 * masteredIn(OFFICIAL) / OFFICIAL.length + 0.3 * masteredIn(BOOK) / BOOK.length; }
+  function readiness() { return 0.7 * masteredIn(CORE) / CORE.length + 0.3 * masteredIn(EXTRA) / EXTRA.length; }
   function levelOf(xp) { var i = 0; LEVELS.forEach(function (l, k) { if (xp >= l[0]) i = k; }); return i; }
   function streakNow() { return (S.streak.day === today() || S.streak.day === yesterday()) ? S.streak.n : 0; }
   function deckIds() { return Object.keys(S.deck); }
@@ -188,8 +188,8 @@
     return shuffle(out).map(function (q) { return q.id; });
   }
   function pickMock() {
-    // Same as the state's practice test: 25 at random from the official pool.
-    return shuffle(OFFICIAL.slice()).slice(0, MOCK_N).map(function (q) { return q.id; });
+    // Like the state's practice test: 25 at random, here from the core set.
+    return shuffle(CORE.slice()).slice(0, MOCK_N).map(function (q) { return q.id; });
   }
   function pickDrill() {
     var out = shuffle(deckIds()).slice(0, 10);
@@ -362,7 +362,7 @@
         '<button class="icon-btn" data-act="go:more" aria-label="Settings">⚙️</button></header>';
       h += '<section class="card ready">' + ring(0, r, 132) +
         '<div><p class="kicker">Readiness</p><p class="ready-word">' + readyWord(r) + "</p>" +
-        '<p class="muted">' + masteredIn(OFFICIAL) + " of " + OFFICIAL.length + " official questions mastered, " + masteredIn(BOOK) + " of " + BOOK.length + " from the whole handbook</p></div></section>";
+        '<p class="muted">' + masteredIn(CORE) + " of " + CORE.length + " core questions mastered, " + masteredIn(EXTRA) + " of " + EXTRA.length + " handbook extras</p></div></section>";
       h += '<section class="stats"><div class="stat"><b>' + (streak ? "🔥 " + streak : "–") + "</b><span>day streak</span></div>" +
         '<div class="stat"><b>' + S.xp + "</b><span>XP</span></div>" +
         '<div class="stat"><b>' + deckIds().length + "</b><span>missed cards</span></div></section>";
@@ -388,18 +388,15 @@
     },
 
     practice: function () {
-      var set = practiceSet, list = set === "official" ? OFFICIAL : BOOK;
+      var set = practiceSet, list = set === "core" ? CORE : EXTRA;
       return '<header class="top"><div><p class="kicker">' + ROUND_N + ' questions a round</p><h1>Practice</h1></div></header>' +
-        '<div class="seg" role="tablist">' + ["official", "book"].map(function (k) {
-          return '<button role="tab" aria-selected="' + (k === set) + '" class="' + (k === set ? "on" : "") + '" data-act="pset:' + k + '">' + (k === "official" ? "The basics" : "Beyond the basics") + "</button>";
+        '<div class="seg" role="tablist">' + ["core", "extra"].map(function (k) {
+          return '<button role="tab" aria-selected="' + (k === set) + '" class="' + (k === set ? "on" : "") + '" data-act="pset:' + k + '">' + (k === "core" ? "Core" : "Handbook extras") + "</button>";
         }).join("") + "</div>" +
         '<section class="card setinfo"><p class="ready-word">' + SETS[set][0] + '</p><p class="muted">' + SETS[set][1] + '.</p>' +
         '<div class="bar thick"><span style="width:' + Math.round(masteredIn(list) / list.length * 100) + '%"></span></div>' +
         '<p class="muted">' + masteredIn(list) + " of " + list.length + " mastered</p></section>" +
-        (set === "book" ? '<button class="row must" data-act="mixed:likely"><span class="row-icon" aria-hidden="true">⭐</span><span class="row-main"><span class="row-title">Handbook must-knows</span>' +
-          '<span class="bar"><span style="width:' + Math.round(masteredIn(LIKELY) / LIKELY.length * 100) + '%"></span></span>' +
-          '<span class="row-sub">' + masteredIn(LIKELY) + " of " + LIKELY.length + ' mastered. From passages the handbook marks “Required” or “Test”</span></span><span class="chev" aria-hidden="true">›</span></button>' : "") +
-        '<button class="btn big cta" data-act="mixed:' + set + '"><span>Mixed round</span><small>' + (set === "official" ? "Start here. These are closest to the real test" : "Must-knows first, then the rest") + "</small></button>" +
+        '<button class="btn big cta" data-act="mixed:' + set + '"><span>Mixed round</span><small>' + (set === "core" ? "Start here. These are closest to the real test" : "For when the core feels easy") + "</small></button>" +
         "<h2>Or pick a topic</h2>" + '<div class="list">' + TOPICS.map(function (t) { return topicRow(t, "topic", set); }).join("") + "</div>";
     },
 
@@ -513,7 +510,7 @@
     test: function () {
       var best = S.mocks.reduce(function (m, x) { return Math.max(m, x.score); }, 0), lastFew = S.mocks.slice(-5);
       var h = '<header class="top"><div><p class="kicker">For the day before</p><h1>Test day prep</h1></div></header>';
-      h += '<button class="btn big cta" data-act="mock"><span>Mock test</span><small>' + MOCK_N + " official questions, no hints, pass at " + PASS + "</small></button>";
+      h += '<button class="btn big cta" data-act="mock"><span>Mock test</span><small>' + MOCK_N + " core questions, no hints, pass at " + PASS + "</small></button>";
       if (lastFew.length) {
         h += '<section class="card mocks"><p class="kicker">Recent mock tests · best ' + best + "/" + MOCK_N + '</p><div class="mock-row">' + lastFew.map(function (m) {
           return '<span class="mock ' + (m.score >= PASS ? "pass" : "fail") + '">' + m.score + "</span>";
@@ -539,7 +536,7 @@
           (confirmReset ? '<button class="btn bad" data-act="resetyes">Yes, erase everything</button> <button class="btn ghost" data-act="resetno">Cancel</button>'
                         : '<button class="btn ghost" data-act="reset">Reset progress</button>') + "</section>";
       }
-      h += '<section class="card"><p class="kicker">About the questions</p><p class="muted">The ' + OFFICIAL.length + " questions marked “Official” are the Arkansas State Police practice test's own questions, word for word. The state says they are drawn from the real knowledge test and the study guide. The mock test uses only those. The other " + BOOK.length + ", under “Beyond the basics”, were written from the official Arkansas Driver License Study Guide (Volume 1, Edition 10, November 2026) to cover the rest of the handbook. The real test can include questions that are in neither set. The pass mark used here (" + PASS + " of " + MOCK_N + ") is the commonly reported one; the handbook itself doesn't state it.</p></section>";
+      h += '<section class="card"><p class="kicker">About the questions</p><p class="muted">The core set is ' + CORE.length + " questions: the " + OFFICIAL.length + " marked “Official” are the Arkansas State Police practice test's own questions, word for word (the state says they are drawn from the real knowledge test and the study guide), and the " + LIKELY.length + " marked “Handbook must-know” come from passages the handbook marks “Required” or “Test”. The mock test uses only the core set. The " + EXTRA.length + " handbook extras were written from the official Arkansas Driver License Study Guide (Volume 1, Edition 10, November 2026) to cover the rest of it. The real test can include questions that are in neither set. The pass mark used here (" + PASS + " of " + MOCK_N + ") is the commonly reported one; the handbook itself doesn't state it.</p></section>";
       return h;
     }
   };
