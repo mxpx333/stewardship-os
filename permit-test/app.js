@@ -8,6 +8,8 @@
   var QBY = {}, TBY = {};
   QS.forEach(function (q) { QBY[q.id] = q; });
   TOPICS.forEach(function (t) { TBY[t.id] = t; t.qs = QS.filter(function (q) { return q.topic === t.id; }); });
+  // OFFICIAL: the State Police practice-test pool, in the state's wording. BOOK: ours, from the handbook.
+  var OFFICIAL = QS.filter(function (q) { return q.official; }), BOOK = QS.filter(function (q) { return !q.official; });
 
   var PREFIX = "arpermit.v1.";
   var MOCK_N = 25, PASS = 20, ROUND_N = 10, DRILL_N = 15, CARD_RUN = 3;
@@ -84,11 +86,13 @@
     return { ok: ok, seen: seen, total: t.qs.length, pct: ok / t.qs.length };
   }
   function starsFor(p) { return p >= 0.9 ? 3 : p >= 0.7 ? 2 : p >= 0.4 ? 1 : 0; }
-  function readiness() {
+  function masteredIn(list) {
     var ok = 0;
-    QS.forEach(function (q) { var r = S.q[q.id]; if (r && r.ok) ok++; });
-    return ok / QS.length;
+    list.forEach(function (q) { var r = S.q[q.id]; if (r && r.ok) ok++; });
+    return ok;
   }
+  // Official questions are the closest thing to the real test, so they count for most of the score.
+  function readiness() { return 0.7 * masteredIn(OFFICIAL) / OFFICIAL.length + 0.3 * masteredIn(BOOK) / BOOK.length; }
   function levelOf(xp) { var i = 0; LEVELS.forEach(function (l, k) { if (xp >= l[0]) i = k; }); return i; }
   function streakNow() { return (S.streak.day === today() || S.streak.day === yesterday()) ? S.streak.n : 0; }
   function deckIds() { return Object.keys(S.deck); }
@@ -143,19 +147,14 @@
     var pool = tid ? TBY[tid].qs : QS, wrong = [], unseen = [], ok = [];
     pool.forEach(function (q) { var r = S.q[q.id]; if (!r) unseen.push(q); else if (!r.ok) wrong.push(q); else ok.push(q); });
     shuffle(wrong); shuffle(unseen);
+    unseen.sort(function (a, b) { return (b.official ? 1 : 0) - (a.official ? 1 : 0); }); // official questions first
     ok.sort(function (a, b) { return S.q[a.id].t - S.q[b.id].t; });
     var out = wrong.slice(0, 4).concat(unseen, wrong.slice(4), ok).slice(0, n);
     return shuffle(out).map(function (q) { return q.id; });
   }
   function pickMock() {
-    var out = [];
-    TOPICS.forEach(function (t) {
-      var k = Math.max(1, Math.floor(MOCK_N * t.qs.length / QS.length));
-      shuffle(t.qs.slice()).slice(0, k).forEach(function (q) { out.push(q.id); });
-    });
-    var rest = shuffle(QS.filter(function (q) { return out.indexOf(q.id) < 0; }));
-    while (out.length < MOCK_N && rest.length) out.push(rest.pop().id);
-    return shuffle(out).slice(0, MOCK_N);
+    // Same as the state's practice test: 25 at random from the official pool.
+    return shuffle(OFFICIAL.slice()).slice(0, MOCK_N).map(function (q) { return q.id; });
   }
   function pickDrill() {
     var out = shuffle(deckIds()).slice(0, 10);
@@ -171,7 +170,7 @@
   function startQuiz(mode, ids, title, topic) {
     if (!ids.length) return;
     var order = {};
-    ids.forEach(function (id) { var q = QBY[id]; order[id] = q.tf ? ["True", "False"] : shuffle(q.choices.slice()); });
+    ids.forEach(function (id) { var q = QBY[id]; order[id] = q.order ? q.order.slice() : q.tf ? ["True", "False"] : shuffle(q.choices.slice()); });
     sess = { mode: mode, title: title, topic: topic || null, ids: ids, order: order, i: 0, picked: null, locked: false, answers: [], before: snapshot() };
     go("quiz");
   }
@@ -299,7 +298,11 @@
       '<span class="row-sub">' + st.ok + " of " + st.total + " mastered</span></span>" +
       starsHtml(starsFor(st.pct)) + "</button>";
   }
-  function signHtml(q) { return q.sign && SIGNS[q.sign] ? '<div class="sign">' + SIGNS[q.sign] + "</div>" : ""; }
+  function signHtml(q) {
+    if (q.img) return '<div class="sign photo"><img src="' + esc(q.img) + '" alt="Picture for this question"></div>';
+    return q.sign && SIGNS[q.sign] ? '<div class="sign">' + SIGNS[q.sign] + "</div>" : "";
+  }
+  function sourceHtml(q) { return q.official ? "Official practice test question" : "Handbook page " + q.p; }
 
   var VIEWS = {
     login: function () {
@@ -320,7 +323,7 @@
         '<button class="icon-btn" data-act="go:more" aria-label="Settings">⚙️</button></header>';
       h += '<section class="card ready">' + ring(0, r, 132) +
         '<div><p class="kicker">Readiness</p><p class="ready-word">' + readyWord(r) + "</p>" +
-        '<p class="muted">' + Math.round(r * QS.length) + " of " + QS.length + " questions mastered</p></div></section>";
+        '<p class="muted">' + masteredIn(OFFICIAL) + " of " + OFFICIAL.length + " official questions mastered, " + masteredIn(BOOK) + " of " + BOOK.length + " extra</p></div></section>";
       h += '<section class="stats"><div class="stat"><b>' + (streak ? "🔥 " + streak : "–") + "</b><span>day streak</span></div>" +
         '<div class="stat"><b>' + S.xp + "</b><span>XP</span></div>" +
         '<div class="stat"><b>' + deckIds().length + "</b><span>missed cards</span></div></section>";
@@ -339,7 +342,7 @@
 
     practice: function () {
       return '<header class="top"><div><p class="kicker">' + ROUND_N + ' questions a round</p><h1>Practice</h1></div></header>' +
-        '<button class="btn big cta" data-act="mixed"><span>Mixed round</span><small>A little of everything, new questions first</small></button>' +
+        '<button class="btn big cta" data-act="mixed"><span>Mixed round</span><small>Official test questions first, then extra practice</small></button>' +
         "<h2>Or pick a topic</h2>" + '<div class="list">' + TOPICS.map(function (t) { return topicRow(t, "topic"); }).join("") + "</div>";
     },
 
@@ -348,7 +351,7 @@
       var h = '<header class="quiz-top"><button class="icon-btn" data-act="quit" aria-label="Quit">✕</button>' +
         '<div class="bar thick"><span style="width:' + Math.round((sess.i + (sess.locked ? 1 : 0)) / n * 100) + '%"></span></div>' +
         '<span class="count">' + (sess.i + 1) + "/" + n + "</span></header>";
-      h += '<section class="question" data-qid="' + q.id + '">' + signHtml(q) + (q.tf ? '<p class="kicker">True or false?</p>' : "") + '<h1 class="q">' + esc(q.q) + "</h1></section>";
+      h += '<section class="question" data-qid="' + q.id + '">' + signHtml(q) + (q.official ? '<p class="tag">Official question</p>' : "") + (q.tf ? '<p class="kicker">True or false?</p>' : "") + '<h1 class="q">' + esc(q.q) + "</h1></section>";
       h += '<div class="choices' + (q.tf ? " tf" : "") + '">' + sess.order[q.id].map(function (c) {
         var cls = "choice";
         if (sess.locked) { if (c === correct) cls += " right"; else if (c === sess.picked) cls += " wrong"; else cls += " dim"; }
@@ -357,7 +360,7 @@
       }).join("") + "</div>";
       if (sess.locked) {
         var ok = sess.picked === correct;
-        h += '<section class="feedback ' + (ok ? "good" : "bad") + '"><b>' + (ok ? "Correct! +10 XP" : "Not quite") + "</b><p>" + esc(q.why) + '</p><small>Handbook page ' + q.p + (ok ? "" : " · added to your missed cards") + "</small></section>";
+        h += '<section class="feedback ' + (ok ? "good" : "bad") + '"><b>' + (ok ? "Correct! +10 XP" : "Not quite") + "</b>" + (q.why ? "<p>" + esc(q.why) + "</p>" : "") + "<small>" + sourceHtml(q) + (ok ? "" : " · added to your missed cards") + "</small></section>";
       }
       var last = sess.i === n - 1;
       if (sess.locked || mock) h += '<div class="sticky"><button class="btn big" data-act="next"' + (mock && sess.picked == null ? " disabled" : "") + ">" + (last ? "Finish" : "Next") + "</button></div>";
@@ -381,7 +384,7 @@
       if (R.missed.length) {
         h += "<h2>Review what you missed</h2>" + R.missed.map(function (a) {
           var q = QBY[a.id];
-          return '<article class="card miss">' + signHtml(q) + '<p class="miss-q">' + esc(q.q) + '</p><p class="miss-you">You said: ' + esc(a.picked) + '</p><p class="miss-a">Answer: ' + esc(q.choices[0]) + '</p><p class="muted">' + esc(q.why) + "</p></article>";
+          return '<article class="card miss">' + signHtml(q) + '<p class="miss-q">' + esc(q.q) + '</p><p class="miss-you">You said: ' + esc(a.picked) + '</p><p class="miss-a">Answer: ' + esc(q.choices[0]) + '</p>' + (q.why ? '<p class="muted">' + esc(q.why) + "</p>" : "") + "</article>";
         }).join("");
         h += '<button class="btn big" data-act="cards">Practice these as flashcards</button>';
       }
@@ -414,7 +417,7 @@
         '<div class="bar thick"><span style="width:' + Math.round(cards.i / n * 100) + '%"></span></div><span class="count">' + (cards.i + 1) + "/" + n + "</span></header>";
       h += '<button class="flip' + (cards.flipped ? " flipped" : "") + '" data-act="flip" aria-label="Flip card"><span class="flip-inner">' +
         '<span class="face front">' + signHtml(q) + (q.tf ? '<span class="kicker">True or false?</span>' : "") + '<span class="q">' + esc(q.q) + '</span><span class="hint">Tap to see the answer</span></span>' +
-        '<span class="face back"><span class="kicker">Answer</span><span class="q">' + esc(q.choices[0]) + '</span><span class="why">' + esc(q.why) + '</span><span class="hint">Handbook page ' + q.p + "</span></span></span></button>";
+        '<span class="face back"><span class="kicker">Answer</span><span class="q">' + esc(q.choices[0]) + '</span><span class="why">' + esc(q.why) + '</span><span class="hint">' + sourceHtml(q) + "</span></span></span></button>";
       h += '<p class="fine dots">Streak on this card: ' + [0, 1, 2].map(function (i) { return '<span class="dot' + (i < d.run ? " on" : "") + '"></span>'; }).join("") + "</p>";
       h += '<div class="sticky two"' + (cards.flipped ? "" : " hidden") + '><button class="btn big bad" data-act="cardno">Still learning</button><button class="btn big good" data-act="cardyes">Got it</button></div>';
       return h;
@@ -451,7 +454,7 @@
     test: function () {
       var best = S.mocks.reduce(function (m, x) { return Math.max(m, x.score); }, 0), lastFew = S.mocks.slice(-5);
       var h = '<header class="top"><div><p class="kicker">For the day before</p><h1>Test day prep</h1></div></header>';
-      h += '<button class="btn big cta" data-act="mock"><span>Mock test</span><small>' + MOCK_N + " questions, no hints, pass at " + PASS + "</small></button>";
+      h += '<button class="btn big cta" data-act="mock"><span>Mock test</span><small>' + MOCK_N + " official questions, no hints, pass at " + PASS + "</small></button>";
       if (lastFew.length) {
         h += '<section class="card mocks"><p class="kicker">Recent mock tests · best ' + best + "/" + MOCK_N + '</p><div class="mock-row">' + lastFew.map(function (m) {
           return '<span class="mock ' + (m.score >= PASS ? "pass" : "fail") + '">' + m.score + "</span>";
@@ -461,7 +464,7 @@
       h += '<button class="row" data-act="go:numbers:test"><span class="row-icon" aria-hidden="true">🔢</span><span class="row-main"><span class="row-title">Numbers to know</span><span class="row-sub">One last look at every number</span></span><span class="chev" aria-hidden="true">›</span></button>';
       h += '<a class="row" href="https://quiz.ark.org/quiz/1" target="_blank" rel="noopener"><span class="row-icon" aria-hidden="true">🏛️</span><span class="row-main"><span class="row-title">Official State Police practice test</span><span class="row-sub">Free, 25 questions, drawn from the real test. Opens in a new tab</span></span><span class="chev" aria-hidden="true">↗</span></a>';
       h += '<section class="card tips"><p class="kicker">What to expect</p><ul>' +
-        "<li>Questions are <b>True/False</b> or <b>pick one of three</b>, like the ones here.</li>" +
+        "<li>Questions are <b>True/False</b> or <b>pick one of three</b>. The ones marked Official here are the state's own.</li>" +
         "<li>Read the whole question. Words like <b>never</b>, <b>always</b> and <b>within</b> change the answer.</li>" +
         "<li>Know the numbers cold: parking distances, following distance, alcohol limits.</li>" +
         "<li>Bring your glasses or contacts if you wear them. There's a vision test too.</li>" +
@@ -477,7 +480,7 @@
           (confirmReset ? '<button class="btn bad" data-act="resetyes">Yes, erase everything</button> <button class="btn ghost" data-act="resetno">Cancel</button>'
                         : '<button class="btn ghost" data-act="reset">Reset progress</button>') + "</section>";
       }
-      h += '<section class="card"><p class="kicker">About the questions</p><p class="muted">All ' + QS.length + " questions were written from the official Arkansas Driver License Study Guide (Volume 1, Edition 10, November 2026) and cover the same facts as the State Police practice test. The real test's questions aren't published, so wording on test day will differ. The pass mark used here (" + PASS + " of " + MOCK_N + ") is the commonly reported one; the handbook itself doesn't state it.</p></section>";
+      h += '<section class="card"><p class="kicker">About the questions</p><p class="muted">The ' + OFFICIAL.length + " questions marked “Official” are the Arkansas State Police practice test's own questions, word for word. The state says they are drawn from the real knowledge test and the study guide. The mock test uses only those. The other " + BOOK.length + " were written from the official Arkansas Driver License Study Guide (Volume 1, Edition 10, November 2026) for extra practice. The real test can include questions that are in neither set. The pass mark used here (" + PASS + " of " + MOCK_N + ") is the commonly reported one; the handbook itself doesn't state it.</p></section>";
       return h;
     }
   };
