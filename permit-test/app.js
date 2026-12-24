@@ -85,15 +85,58 @@
   function save() {
     if (!S || !profile || profile === "guest") return;
     lsSet(PREFIX + profile, JSON.stringify(S));
-    if (syncOn) { clearTimeout(pushTimer); pushTimer = setTimeout(push, 1500); }
+    if (syncOn) { clearTimeout(pushTimer); pushTimer = setTimeout(push, GH ? 20000 : 1500); }
   }
 
   /* ---------- sync across devices (optional) ----------
      Off unless sync-config.js gives a Supabase project URL and its public key. Progress is one row,
      keyed by profile, in the table "permit_progress". Every device merges what it has with what is
      stored, so the furthest-along progress wins question by question. */
-  var SYNC = window.PERMIT_SYNC || {}, syncOn = !!(SYNC.url && SYNC.key);
+  var SYNC = window.PERMIT_SYNC || {};
+  // GitHub option: progress is one JSON file in a separate data repository. The access token sits in
+  // sync-config.js encrypted with the sign-in code, and is unlocked in the browser when the code is typed.
+  var GH = SYNC.github && SYNC.github.repo && SYNC.github.token ? SYNC.github : null;
+  var ghToken = GH ? lsGet(PREFIX + "gh") : null, ghSha = null, conflictTries = 0, pinError = "";
+  var syncOn = !!(GH || (SYNC.url && SYNC.key));
   var syncState = syncOn ? "idle" : "off", pushTimer = null, lastPushed = "";
+  function b64e(str) { return btoa(unescape(encodeURIComponent(str))); }
+  function b64d(b) { return decodeURIComponent(escape(atob(String(b).replace(/\s/g, "")))); }
+  function unlock(pin) {
+    var raw = Uint8Array.from(atob(GH.token), function (c) { return c.charCodeAt(0); });
+    return crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveKey"]).then(function (k) {
+      return crypto.subtle.deriveKey({ name: "PBKDF2", salt: raw.slice(0, 16), iterations: 310000, hash: "SHA-256" }, k, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    }).then(function (key) { return crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(16, 28) }, key, raw.slice(28)); })
+      .then(function (buf) { return new TextDecoder().decode(buf); });
+  }
+  function ghReq(method, body, keepalive) {
+    return fetch("https://api.github.com/repos/" + GH.repo + "/contents/" + (GH.path || "brianna.json"), {
+      method: method, cache: "no-store", keepalive: !!keepalive, body: body ? JSON.stringify(body) : undefined,
+      headers: { Authorization: "Bearer " + ghToken, Accept: "application/vnd.github+json" }
+    }).then(function (r) {
+      if (r.status === 401) { ghToken = null; lsDel(PREFIX + "gh"); } // token no longer valid: ask for the code again next sign-in
+      return r;
+    });
+  }
+  // remoteGet resolves to the stored state (or null if nothing is stored yet); remotePut stores one.
+  function remoteGet() {
+    if (!GH) return syncReq("GET", "?id=eq." + profile + "&select=data").then(function (rows) { return (rows && rows[0] && rows[0].data) || null; });
+    return ghReq("GET").then(function (r) {
+      if (r.status === 404) { ghSha = null; return null; }
+      if (!r.ok) throw new Error("sync " + r.status);
+      return r.json().then(function (j) { ghSha = j.sha; return JSON.parse(b64d(j.content)); });
+    });
+  }
+  function remotePut(state, keepalive) {
+    if (!GH) return syncReq("POST", "?on_conflict=id", { id: profile, data: state, updated_at: new Date().toISOString() }, keepalive);
+    var body = { message: "Save progress", content: b64e(JSON.stringify(state)) };
+    if (ghSha) body.sha = ghSha;
+    return ghReq("PUT", body, keepalive).then(function (r) {
+      if (r.status === 409 || r.status === 422) { var e = new Error("conflict"); e.conflict = true; throw e; } // another device saved first
+      if (!r.ok) throw new Error("sync " + r.status);
+      return r.json().then(function (j) { ghSha = j.content.sha; });
+    });
+  }
+  function canSync() { return syncOn && S && profile === "brianna" && (!GH || ghToken); }
   var SYNC_TEXT = { off: "Saved on this device only.", idle: "Syncs across devices.", busy: "Syncing…", ok: "Synced across devices ✓", error: "Couldn't reach the sync service. Saved on this device; it will try again." };
   function setSync(st) { syncState = st; var el = document.getElementById("syncnote"); if (el) el.textContent = SYNC_TEXT[st]; }
   function syncReq(method, query, body, keepalive) {
@@ -131,17 +174,19 @@
     return m;
   }
   function push(keepalive) {
-    if (!syncOn || !S || profile !== "brianna") return;
+    if (!canSync()) return;
+    clearTimeout(pushTimer);
     var body = JSON.stringify(S);
     if (body === lastPushed) return;
-    syncReq("POST", "?on_conflict=id", { id: profile, data: S, updated_at: new Date().toISOString() }, keepalive)
-      .then(function () { lastPushed = body; setSync("ok"); }, function () { setSync("error"); });
+    remotePut(S, keepalive).then(function () { lastPushed = body; conflictTries = 0; setSync("ok"); }, function (e) {
+      if (e && e.conflict && conflictTries++ < 2) pull(); // fetch what the other device saved, merge, try again
+      else setSync("error");
+    });
   }
   function pull() {
-    if (!syncOn || !S || profile !== "brianna") return;
+    if (!canSync()) return;
     setSync("busy");
-    syncReq("GET", "?id=eq." + profile + "&select=data").then(function (rows) {
-      var remote = rows && rows[0] && rows[0].data;
+    remoteGet().then(function (remote) {
       if (remote && S && profile === "brianna") {
         var before = JSON.stringify(S);
         S = mergeStates(S, normalize(remote));
@@ -329,6 +374,7 @@
       newBadges: newBadges, levelUp: after.level > before.level
     };
     save();
+    push();
     sess = null;
     go("results");
     var queue = [];
@@ -365,7 +411,7 @@
     save();
     if (cards.i >= cards.queue.length) {
       var medals = awardTiers(), newBadges = awardBadges(), lvl = levelOf(S.xp) > cards.before.level;
-      cards.done = true; save();
+      cards.done = true; save(); push();
       go("carddone");
       var queue = [];
       if (lvl) queue.push({ emoji: "⬆️", kicker: "Level up!", title: LEVELS[levelOf(S.xp)][1], text: "Level " + (levelOf(S.xp) + 1) + " of " + LEVELS.length });
@@ -427,6 +473,14 @@
         '<button class="btn big" data-act="login:brianna">Brianna</button>' +
         '<button class="btn big ghost" data-act="login:guest">Guest</button>' +
         '<p class="fine">Brianna\'s progress is saved on this device. Guest is just for trying it out.</p></section>';
+    },
+
+    pin: function () {
+      return '<section class="login"><div class="big-emoji" aria-hidden="true">🔑</div><h1>Hi, Brianna</h1><p class="lead">Enter your code</p>' +
+        '<input id="pin" class="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="12" aria-label="Code">' +
+        (pinError ? '<p class="pin-error" role="alert">' + pinError + "</p>" : "") +
+        '<button class="btn big" data-act="pinok">Continue</button><button class="btn big ghost" data-act="go:login">Back</button>' +
+        '<p class="fine">The code unlocks saving across your devices.</p></section>';
     },
 
     home: function () {
@@ -621,10 +675,10 @@
   var TAB_OF = { cheattopic: "cheat", numbers: "cheat", more: "home", results: null, carddone: "cards" };
 
   function render(scrollTop) {
-    if (!S && view !== "login") view = "login";
+    if (!S && view !== "login" && view !== "pin") view = "login";
     $app.className = "view-" + view;
     $app.innerHTML = VIEWS[view]();
-    var focus = view === "login" || view === "quiz" || view === "cardrun";
+    var focus = view === "login" || view === "pin" || view === "quiz" || view === "cardrun";
     $tabs.hidden = focus;
     if (!focus) {
       var cur = view in TAB_OF ? TAB_OF[view] : view, due = dueIds().length;
@@ -703,10 +757,18 @@
   function act(name, a, b, el) {
     switch (name) {
       case "login":
+        if (a === "brianna" && GH && !ghToken) { pinError = ""; go("pin"); break; }
         profile = a; S = load(a);
         if (a !== "guest") lsSet(PREFIX + "last", a);
         go("home"); pull(); break;
+      case "pinok":
+        var pinEl = document.getElementById("pin"), pin = pinEl ? pinEl.value.trim() : "";
+        if (!pin) break;
+        unlock(pin).then(function (tok) { ghToken = tok; lsSet(PREFIX + "gh", tok); act("login", "brianna"); },
+          function () { pinError = "That code didn't work. Try again."; render(); var p2 = document.getElementById("pin"); if (p2) p2.focus(); });
+        break;
       case "logout":
+        if (GH) { push(); ghToken = null; lsDel(PREFIX + "gh"); } // the code is asked for again at the next sign-in
         save(); profile = null; S = null; sess = cards = result = null; lsDel(PREFIX + "last"); go("login"); break;
       case "go": go(a, b); break;
       case "pset": practiceSet = a; render(); break;
@@ -742,6 +804,7 @@
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     var k = e.key.toLowerCase(), hit = null;
     if (!$overlay.hidden) { if (k === "enter" || k === " ") hit = $overlay.querySelector("[data-act=celebok]"); }
+    else if (view === "pin") { if (k === "enter") hit = $app.querySelector("[data-act=pinok]"); }
     else if (view === "quiz" && sess) {
       var btns = $app.querySelectorAll(".choice:not([disabled])");
       if (/^[1-3]$/.test(k)) hit = btns[+k - 1];
@@ -763,7 +826,7 @@
 
   /* ---------- boot ---------- */
   var last = lsGet(PREFIX + "last");
-  if (last === "brianna") { profile = last; S = load(last); view = "home"; }
+  if (last === "brianna" && (!GH || ghToken)) { profile = last; S = load(last); view = "home"; }
   render(true);
   pull();
 })();
