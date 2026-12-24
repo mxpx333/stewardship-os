@@ -12,6 +12,6 @@
      create policy "open read and write" on permit_progress for all to anon using (true) with check (true);
 */
 window.PERMIT_SYNC = {
-  github: { repo: "", path: "brianna.json", token: "" },
+  github: { repo: "mxpx333/permit-progress", path: "brianna.json", token: "ffPMeYSCCw8HaTOaKhMp9+AAkmw21R00KzoaLR7Qv2Xo4XjrGsUsTCb8BosofDnl13wSdvF3wnXhi8HvMLjvqIuYnlWrV5UfMghl3WFxsG7d9MBauoovSBTAGy75FUe5NJdNOohV4CaAV2IBcZ2XVzl4TBUoakXMjxA2v5cnR4lpv2aQ5U1/H0A=" },
   url: "", key: ""
 };
