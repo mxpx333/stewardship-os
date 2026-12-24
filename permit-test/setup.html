@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Permit Prep: sync setup</title>
+<link rel="stylesheet" href="styles.css">
+<style>
+  label { display: block; font-weight: 800; margin: 18px 0 6px; }
+  input, textarea { width: 100%; padding: 14px; border-radius: 14px; border: 2px solid var(--line); background: var(--card); color: var(--ink); font: 17px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+  textarea { min-height: 150px; }
+  #msg { margin-top: 14px; font-weight: 700; }
+</style>
+</head>
+<body>
+<main id="app">
+  <h1>Sync setup</h1>
+  <p class="muted" style="margin-top:8px">One-time step for whoever sets up saving across devices. Nothing typed here is sent anywhere except the optional check with GitHub. It turns a GitHub token into locked text that only the sign-in code can open.</p>
+  <label for="repo">Data repository (owner/name)</label>
+  <input id="repo" autocomplete="off" placeholder="yourname/permit-progress">
+  <label for="token">GitHub token (fine-grained, that repository only, Contents: read and write)</label>
+  <input id="token" type="password" autocomplete="off">
+  <label for="pin">Sign-in code</label>
+  <input id="pin" type="password" inputmode="numeric" autocomplete="off">
+  <button class="btn big" id="go">Check token and lock it</button>
+  <p id="msg" role="status"></p>
+  <label for="out">Locked text (safe to send; copy all of it)</label>
+  <textarea id="out" readonly></textarea>
+  <button class="btn big ghost" id="copy">Copy</button>
+</main>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function lock(token, pin) {
+    var salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+    return crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveKey"]).then(function (k) {
+      return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: 310000, hash: "SHA-256" }, k, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+    }).then(function (key) { return crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, new TextEncoder().encode(token)); })
+      .then(function (ct) {
+        var all = new Uint8Array(28 + ct.byteLength); all.set(salt, 0); all.set(iv, 16); all.set(new Uint8Array(ct), 28);
+        var bin = ""; all.forEach(function (b) { bin += String.fromCharCode(b); });
+        return btoa(bin);
+      });
+  }
+  $("go").addEventListener("click", function () {
+    var repo = $("repo").value.trim(), token = $("token").value.trim(), pin = $("pin").value.trim();
+    $("out").value = "";
+    if (!/^[^\/\s]+\/[^\/\s]+$/.test(repo) || !token || !pin) { $("msg").textContent = "Fill in all three boxes. The repository looks like owner/name."; return; }
+    $("msg").textContent = "Checking with GitHub…";
+    fetch("https://api.github.com/repos/" + repo, { cache: "no-store", headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" } })
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error("GitHub answered " + r.status)); })
+      .then(function (info) {
+        var note = info.permissions && info.permissions.push ? "Token works and can write to " + repo + "." : "Token can see " + repo + " but may not be able to write. Give it Contents: read and write.";
+        if (!info.private) note += " Note: that repository is public, so saved progress would be visible to anyone.";
+        return lock(token, pin).then(function (text) { $("out").value = text; $("msg").textContent = note + " Locked text is ready below."; });
+      })
+      .catch(function (e) { $("msg").textContent = "Could not confirm the token (" + e.message + "). Check the repository name and the token's access."; });
+  });
+  $("copy").addEventListener("click", function () {
+    var t = $("out"); t.select();
+    if (navigator.clipboard) navigator.clipboard.writeText(t.value).then(function () { $("msg").textContent = "Copied."; }, function () {});
+  });
+})();
+</script>
+</body>
+</html>
