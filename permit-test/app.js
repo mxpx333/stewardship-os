@@ -64,23 +64,98 @@
   function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
 
   function fresh() {
-    return { v: 1, xp: 0, streak: { day: "", n: 0 }, q: {}, deck: {}, deckSession: 0, cleared: 0, mocks: [], badges: {}, rounds: 0, tiers: { core: 0, extra: 0 } };
+    return { v: 1, xp: 0, streak: { day: "", n: 0 }, q: {}, deck: {}, deckSession: 0, cleared: 0, mocks: [], badges: {}, rounds: 0, tiers: { core: 0, extra: 0 }, epoch: 0, done: {} }; // done: when each missed card was cleared
   }
-  function load(p) {
+  // Turn any saved object (from this device or from the sync database) into a complete, valid state.
+  function normalize(saved) {
     var s = fresh();
-    if (p === "guest") return s;
-    try {
-      var saved = JSON.parse(lsGet(PREFIX + p) || "null");
-      if (saved && typeof saved === "object") {
-        Object.keys(s).forEach(function (k) { if (saved[k] != null) s[k] = saved[k]; });
-        // drop anything that refers to a question no longer in the bank
-        Object.keys(s.q).forEach(function (id) { if (!QBY[id]) delete s.q[id]; });
-        Object.keys(s.deck).forEach(function (id) { if (!QBY[id]) delete s.deck[id]; });
-      }
-    } catch (e) { /* unreadable save: start fresh */ }
+    if (saved && typeof saved === "object") {
+      Object.keys(s).forEach(function (k) { if (saved[k] != null && typeof saved[k] === typeof s[k]) s[k] = saved[k]; });
+      // drop anything that refers to a question no longer in the bank
+      Object.keys(s.q).forEach(function (id) { if (!QBY[id] || !s.q[id] || typeof s.q[id] !== "object") delete s.q[id]; });
+      Object.keys(s.deck).forEach(function (id) { if (!QBY[id] || !s.deck[id] || typeof s.deck[id] !== "object") delete s.deck[id]; });
+      if (!Array.isArray(s.mocks)) s.mocks = [];
+    }
     return s;
   }
-  function save() { if (S && profile && profile !== "guest") lsSet(PREFIX + profile, JSON.stringify(S)); }
+  function load(p) {
+    if (p === "guest") return fresh();
+    try { return normalize(JSON.parse(lsGet(PREFIX + p) || "null")); } catch (e) { return fresh(); /* unreadable save */ }
+  }
+  function save() {
+    if (!S || !profile || profile === "guest") return;
+    lsSet(PREFIX + profile, JSON.stringify(S));
+    if (syncOn) { clearTimeout(pushTimer); pushTimer = setTimeout(push, 1500); }
+  }
+
+  /* ---------- sync across devices (optional) ----------
+     Off unless sync-config.js gives a Supabase project URL and its public key. Progress is one row,
+     keyed by profile, in the table "permit_progress". Every device merges what it has with what is
+     stored, so the furthest-along progress wins question by question. */
+  var SYNC = window.PERMIT_SYNC || {}, syncOn = !!(SYNC.url && SYNC.key);
+  var syncState = syncOn ? "idle" : "off", pushTimer = null, lastPushed = "";
+  var SYNC_TEXT = { off: "Saved on this device only.", idle: "Syncs across devices.", busy: "Syncing…", ok: "Synced across devices ✓", error: "Couldn't reach the sync service. Saved on this device; it will try again." };
+  function setSync(st) { syncState = st; var el = document.getElementById("syncnote"); if (el) el.textContent = SYNC_TEXT[st]; }
+  function syncReq(method, query, body, keepalive) {
+    return fetch(SYNC.url.replace(/\/+$/, "") + "/rest/v1/permit_progress" + query, {
+      method: method, keepalive: !!keepalive, body: body ? JSON.stringify(body) : undefined,
+      headers: { apikey: SYNC.key, Authorization: "Bearer " + SYNC.key, "Content-Type": "application/json", Prefer: "resolution=merge-duplicates,return=minimal" }
+    }).then(function (r) { if (!r.ok) throw new Error("sync " + r.status); return method === "GET" ? r.json() : null; });
+  }
+  function mergeStates(a, b) {
+    // A reset starts a new "epoch": the newest reset wins outright, so old progress can't come back.
+    if (a.epoch !== b.epoch) return a.epoch > b.epoch ? a : b;
+    var m = fresh(), ids = {};
+    m.epoch = a.epoch;
+    Object.keys(a.q).forEach(function (id) { ids[id] = 1; });
+    Object.keys(b.q).forEach(function (id) { ids[id] = 1; });
+    Object.keys(ids).forEach(function (id) {
+      var ra = a.q[id], rb = b.q[id], w = !rb || (ra && ra.t >= rb.t) ? a : b, r = w.q[id];
+      m.q[id] = { s: Math.max(ra ? ra.s : 0, rb ? rb.s : 0), c: Math.max(ra ? ra.c : 0, rb ? rb.c : 0), ok: r.ok, t: r.t };
+    });
+    // Missed cards: anything missed on any device goes in the deck, unless it was cleared after that miss.
+    var missAt = function (st, id) { var d = st.deck[id]; return d ? d.m || (st.q[id] && st.q[id].t) || 1 : 0; };
+    Object.keys(a.done).concat(Object.keys(b.done)).forEach(function (id) { if (QBY[id]) m.done[id] = Math.max(a.done[id] || 0, b.done[id] || 0); });
+    Object.keys(a.deck).concat(Object.keys(b.deck)).forEach(function (id) {
+      var ma = missAt(a, id), mb = missAt(b, id), w = ma !== mb ? (ma > mb ? a : b) : ((a.deck[id] && a.deck[id].u || 0) >= (b.deck[id] && b.deck[id].u || 0) && a.deck[id] ? a : b);
+      if (w.deck[id] && Math.max(ma, mb) > (m.done[id] || 0)) m.deck[id] = w.deck[id];
+    });
+    ["xp", "cleared", "rounds", "deckSession"].forEach(function (k) { m[k] = Math.max(a[k], b[k]); });
+    var sa = a.streak, sb = b.streak;
+    m.streak = sa.day === sb.day ? { day: sa.day, n: Math.max(sa.n, sb.n) } : (sa.day > sb.day ? sa : sb);
+    var seen = {};
+    m.mocks = a.mocks.concat(b.mocks).filter(function (x) { if (!x || seen[x.d]) return false; seen[x.d] = 1; return true; })
+      .sort(function (x, y) { return x.d - y.d; }).slice(-30);
+    [a.badges, b.badges].forEach(function (bs) { Object.keys(bs).forEach(function (k) { m.badges[k] = Math.min(m.badges[k] || Infinity, bs[k]); }); });
+    Object.keys(m.tiers).forEach(function (k) { m.tiers[k] = Math.max(a.tiers[k] || 0, b.tiers[k] || 0); });
+    return m;
+  }
+  function push(keepalive) {
+    if (!syncOn || !S || profile !== "brianna") return;
+    var body = JSON.stringify(S);
+    if (body === lastPushed) return;
+    syncReq("POST", "?on_conflict=id", { id: profile, data: S, updated_at: new Date().toISOString() }, keepalive)
+      .then(function () { lastPushed = body; setSync("ok"); }, function () { setSync("error"); });
+  }
+  function pull() {
+    if (!syncOn || !S || profile !== "brianna") return;
+    setSync("busy");
+    syncReq("GET", "?id=eq." + profile + "&select=data").then(function (rows) {
+      var remote = rows && rows[0] && rows[0].data;
+      if (remote && S && profile === "brianna") {
+        var before = JSON.stringify(S);
+        S = mergeStates(S, normalize(remote));
+        if (JSON.stringify(S) !== before) {
+          lsSet(PREFIX + profile, JSON.stringify(S));
+          // don't redraw in the middle of a question or a flashcard
+          if (view !== "quiz" && view !== "cardrun" && view !== "results" && view !== "carddone") render();
+        }
+      }
+      setSync("ok");
+      push();
+    }, function () { setSync("error"); });
+  }
+  document.addEventListener("visibilitychange", function () { if (document.hidden) push(true); else pull(); });
 
   /* ---------- helpers ---------- */
   function esc(s) {
@@ -137,10 +212,10 @@
     if (correct) {
       r.c++; S.xp += 10;
       var d = S.deck[id];
-      if (d) { d.run++; d.due = S.deckSession + 1; if (d.run >= CARD_RUN) { delete S.deck[id]; S.cleared++; } }
+      if (d) { d.run++; d.due = S.deckSession + 1; d.u = Date.now(); if (d.run >= CARD_RUN) { delete S.deck[id]; S.done[id] = Date.now(); S.cleared++; } }
     } else {
       S.xp += 2;
-      S.deck[id] = { run: 0, due: 0 };
+      S.deck[id] = { run: 0, due: 0, m: Date.now(), u: Date.now() }; // m: when it was missed, u: last change
     }
     touchStreak();
     save();
@@ -278,10 +353,10 @@
     var id = cards.queue[cards.i], d = S.deck[id];
     if (d) {
       if (got) {
-        cards.got++; S.xp += 5; d.run++; d.due = S.deckSession + 1;
-        if (d.run >= CARD_RUN) { delete S.deck[id]; S.cleared++; cards.mastered++; }
+        cards.got++; S.xp += 5; d.run++; d.due = S.deckSession + 1; d.u = Date.now();
+        if (d.run >= CARD_RUN) { delete S.deck[id]; S.done[id] = Date.now(); S.cleared++; cards.mastered++; }
       } else {
-        d.run = 0; d.due = 0;
+        d.run = 0; d.due = 0; d.u = Date.now();
         if (!cards.again[id]) { cards.again[id] = 1; cards.queue.push(id); }
       }
       touchStreak();
@@ -531,8 +606,9 @@
     more: function () {
       var h = '<header class="top"><button class="back" data-act="go:home">‹ Home</button></header><h1>Settings</h1>' +
         '<section class="card"><p class="kicker">Signed in as</p><p class="ready-word">' + displayName() + '</p><button class="btn ghost" data-act="logout">Switch user</button></section>';
+      if (profile !== "guest") h += '<section class="card"><p class="kicker">Saving</p><p class="muted" id="syncnote">' + SYNC_TEXT[syncState] + "</p></section>";
       if (profile !== "guest") {
-        h += '<section class="card"><p class="kicker">Start over</p><p class="muted">Erases Brianna\'s progress, cards, XP and badges on this device.</p>' +
+        h += '<section class="card"><p class="kicker">Start over</p><p class="muted">Erases Brianna\'s progress, cards, XP and badges' + (syncOn ? " on every device" : " on this device") + '.</p>' +
           (confirmReset ? '<button class="btn bad" data-act="resetyes">Yes, erase everything</button> <button class="btn ghost" data-act="resetno">Cancel</button>'
                         : '<button class="btn ghost" data-act="reset">Reset progress</button>') + "</section>";
       }
@@ -629,7 +705,7 @@
       case "login":
         profile = a; S = load(a);
         if (a !== "guest") lsSet(PREFIX + "last", a);
-        go("home"); break;
+        go("home"); pull(); break;
       case "logout":
         save(); profile = null; S = null; sess = cards = result = null; lsDel(PREFIX + "last"); go("login"); break;
       case "go": go(a, b); break;
@@ -658,7 +734,7 @@
       case "celebok": showNextCeleb(); break;
       case "reset": confirmReset = true; render(); break;
       case "resetno": confirmReset = false; render(); break;
-      case "resetyes": S = fresh(); save(); go("home"); break;
+      case "resetyes": S = fresh(); S.epoch = Date.now(); save(); go("home"); break;
     }
   }
   // Keyboard, for use on a computer: 1-3 (or T/F) answer, Enter goes on; Space flips a card, arrows grade it.
@@ -689,4 +765,5 @@
   var last = lsGet(PREFIX + "last");
   if (last === "brianna") { profile = last; S = load(last); view = "home"; }
   render(true);
+  pull();
 })();
